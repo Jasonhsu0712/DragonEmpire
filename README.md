@@ -221,3 +221,122 @@ contract BaseDragonEmpire is ERC721, Ownable, ReentrancyGuard {
         rewardToken.transfer(owner(), amount);
     }
 }
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+import "@openzeppelin/contracts/token/ERC721/ERC721.sol";
+import "@openzeppelin/contracts/access/Ownable.sol";
+
+contract BaseDragonArena is ERC721, Ownable {
+    uint256 public nextTokenId = 1;
+    uint256 public constant MAX_DRAGONS = 5;
+
+    struct Dragon {
+        uint8 level;
+        uint16 power;
+        uint256 feedAmount;
+        uint256 wins;
+        uint256 lastClaim;
+    }
+
+    mapping(uint256 => Dragon) public dragons;
+    mapping(address => uint256) public playerWins;
+
+    uint256 public rewardPool;
+
+    event DragonMinted(address owner, uint256 tokenId);
+    event Fed(uint256 tokenId, uint256 amount);
+    event Battle(uint256 myDragon, uint256 opponent, bool won, uint256 reward);
+    event Claimed(address player, uint256 reward);
+
+    constructor() ERC721("BaseDragon", "BDRG") Ownable(msg.sender) {}
+
+    function mintDragon() external {
+        require(balanceOf(msg.sender) < MAX_DRAGONS, "Max 5 dragons");
+        
+        uint256 id = nextTokenId++;
+        _mint(msg.sender, id);
+
+        dragons[id] = Dragon({
+            level: 1,
+            power: 30,
+            feedAmount: 0,
+            wins: 0,
+            lastClaim: block.timestamp
+        });
+
+        emit DragonMinted(msg.sender, id);
+    }
+
+    function feed(uint256 tokenId) external payable {
+        require(ownerOf(tokenId) == msg.sender, "Not yours");
+        require(msg.value >= 0.001 ether, "Min 0.001 ETH");
+
+        Dragon storage d = dragons[tokenId];
+        d.feedAmount += msg.value;
+        d.power += uint16(msg.value / 0.001 ether * 5);
+
+        if (d.level < 50 && d.feedAmount >= d.level * 0.05 ether) {
+            d.level++;
+        }
+
+        rewardPool += msg.value * 6 / 10;
+
+        emit Fed(tokenId, msg.value);
+    }
+
+    function battle(uint256 myId, uint256 opponentId) external {
+        require(ownerOf(myId) == msg.sender, "Not yours");
+        require(myId != opponentId, "No self battle");
+
+        Dragon storage me = dragons[myId];
+        Dragon storage opp = dragons[opponentId];
+
+        uint256 random = uint256(keccak256(abi.encodePacked(block.timestamp, msg.sender, myId))) % 40;
+
+        bool win = (me.power + random) > opp.power;
+
+        uint256 reward = 0;
+        if (win) {
+            me.wins++;
+            playerWins[msg.sender]++;
+            reward = rewardPool / 300;
+            if (reward > 0) {
+                rewardPool -= reward;
+                (bool success, ) = payable(msg.sender).call{value: reward}("");
+                require(success, "ETH transfer failed");
+            }
+        }
+
+        emit Battle(myId, opponentId, win, reward);
+    }
+
+    function claimDaily(uint256 tokenId) external {
+        require(ownerOf(tokenId) == msg.sender, "Not yours");
+        
+        Dragon storage d = dragons[tokenId];
+        require(block.timestamp > d.lastClaim + 24 hours, "Too early");
+
+        d.lastClaim = block.timestamp;
+
+        uint256 reward = uint256(d.level) * 0.0003 ether;
+        if (reward > 0.005 ether) reward = 0.005 ether;
+
+        if (reward <= rewardPool) {
+            rewardPool -= reward;
+            (bool success, ) = payable(msg.sender).call{value: reward}("");
+            require(success, "ETH transfer failed");
+        }
+
+        emit Claimed(msg.sender, reward);
+    }
+
+    function getDragon(uint256 tokenId) external view returns (Dragon memory) {
+        return dragons[tokenId];
+    }
+
+    function withdraw() external onlyOwner {
+        (bool success, ) = payable(owner()).call{value: address(this).balance}("");
+        require(success, "Withdraw failed");
+    }
+}
